@@ -35,8 +35,8 @@ _TRUSTED_OWNER_MATCH_KEYS = (
     "cwd",
 )
 
+
 _locks: dict[str, dict[str, Any]] = {}
-_locks_guard = asyncio.Lock()
 _transaction = threading.local()
 _store_root_resolver: Callable[[], Path] | None = None
 
@@ -407,8 +407,7 @@ async def _release_keys(keys: list[str], holder_token: str) -> dict[str, Any]:
             _save_locks_unlocked()
             return {"success": True, "released": True, "key": keys[0], "keys": keys}
 
-    async with _locks_guard:
-        return await asyncio.to_thread(_do)
+    return await asyncio.to_thread(_do)
 
 
 async def _release_owned_keys(keys: list[str], owner: dict[str, str]) -> dict[str, Any]:
@@ -440,8 +439,7 @@ async def _release_owned_keys(keys: list[str], owner: dict[str, str]) -> dict[st
             _save_locks_if_changed_unlocked(changed)
             return {"success": True, "released": True, "key": released[0] if released else "", "keys": released}
 
-    async with _locks_guard:
-        return await asyncio.to_thread(_do)
+    return await asyncio.to_thread(_do)
 
 
 async def _list_owned_locks(owner: dict[str, str]) -> dict[str, Any]:
@@ -465,8 +463,7 @@ async def _list_owned_locks(owner: dict[str, str]) -> dict[str, Any]:
             _save_locks_if_changed_unlocked(changed)
             return {"success": True, "locks": locks, "keys": [item["key"] for item in locks]}
 
-    async with _locks_guard:
-        return await asyncio.to_thread(_do)
+    return await asyncio.to_thread(_do)
 
 
 async def _validate_keys(keys: list[str], holder_token: str) -> dict[str, Any]:
@@ -490,8 +487,7 @@ async def _validate_keys(keys: list[str], holder_token: str) -> dict[str, Any]:
             _save_locks_if_changed_unlocked(changed)
             return result
 
-    async with _locks_guard:
-        return await asyncio.to_thread(_do)
+    return await asyncio.to_thread(_do)
 
 
 async def _reattach_keys(keys: list[str], owner: dict[str, str]) -> dict[str, Any]:
@@ -541,8 +537,7 @@ async def _reattach_keys(keys: list[str], owner: dict[str, str]) -> dict[str, An
             _save_locks_if_changed_unlocked(changed)
             return result
 
-    async with _locks_guard:
-        return await asyncio.to_thread(_do)
+    return await asyncio.to_thread(_do)
 
 
 async def _renew_keys(
@@ -602,8 +597,7 @@ async def _renew_keys(
             _save_locks_unlocked()
             return result
 
-    async with _locks_guard:
-        return await asyncio.to_thread(_do)
+    return await asyncio.to_thread(_do)
 
 
 async def _acquire_keys(
@@ -676,8 +670,7 @@ async def _acquire_keys(
             return None
 
     while True:
-        async with _locks_guard:
-            result = await asyncio.to_thread(_do)
+        result = await asyncio.to_thread(_do)
         if result is not None:
             return result
         await asyncio.sleep(min(_MULTI_LOCK_POLL_SECONDS, max(0, deadline - _now())))
@@ -792,5 +785,4 @@ async def lock_ops(
             _save_locks_unlocked()
             return result
 
-    async with _locks_guard:
-        return await asyncio.to_thread(_do)
+    return await asyncio.to_thread(_do)

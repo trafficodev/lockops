@@ -51,6 +51,21 @@ print(json.dumps(asyncio.run(lockops.lock_ops(key='shared'))))
     run(lockops.lock_ops(key="shared", release=True, holder_token=acquired["holder_token"]))
 
 
+def test_calls_from_independent_event_loops_share_the_store(tmp_path: Path) -> None:
+    lockops.configure_store_root(lambda: tmp_path)
+    acquired = run(lockops.lock_ops(key="cross-loop", owner=owner()))
+
+    validated = run(
+        lockops.lock_ops(key="cross-loop", op="validate", holder_token=acquired["holder_token"])
+    )
+    assert validated["success"] is True
+    assert validated["key"] == "cross-loop"
+    assert validated["holder_token"] == acquired["holder_token"]
+    assert run(
+        lockops.lock_ops(key="cross-loop", release=True, holder_token=acquired["holder_token"])
+    )["released"] is True
+
+
 def test_legacy_json_migrates_once(tmp_path: Path) -> None:
     coordination = tmp_path / "coordination"
     coordination.mkdir()
