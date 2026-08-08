@@ -4,10 +4,16 @@ build-backend = "hatchling.build"
 
 [project]
 name = "lockops"
-version = "0.1.0"
+version = "0.2.0"
 description = "Crash-safe cross-process lease locks backed by SQLite"
 requires-python = ">=3.10"
 dependencies = []
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.29.0,<2"]
+
+[project.scripts]
+lockops-mcp = "lockops.mcp_server:main"
 
 [project.urls]
 Repository = "https://github.com/ofekron/lockops"

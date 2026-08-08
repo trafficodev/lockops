@@ -73,3 +73,14 @@ def test_legacy_json_migrates_once(tmp_path: Path) -> None:
     assert run(lockops.lock_ops(key="legacy", op="validate", holder_token="token"))["success"] is True
     run(lockops.lock_ops(key="legacy", release=True, holder_token="token"))
     assert run(lockops.lock_ops(key="legacy", op="validate", holder_token="token"))["error"] == "not_locked"
+
+
+def test_public_mcp_uses_configured_store_and_automatic_owner(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("LOCKOPS_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCKOPS_OWNER_ID", "mcp-owner")
+    from lockops import mcp_server
+
+    lockops.configure_store_root(mcp_server._store_root)
+    acquired = run(mcp_server.lock_ops(key="mcp-key"))
+    assert acquired["success"] is True
+    assert run(mcp_server.lock_ops(op="list-owned", owned=True))["keys"] == ["mcp-key"]
