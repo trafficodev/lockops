@@ -8,7 +8,7 @@ from typing import Any
 from mcp.server import MCPServer
 from pydantic import BaseModel, ConfigDict, Field
 
-from lockops import configure_store_root, lock_ops as execute_lock_ops
+from lockops import LOCK_OPS_DESCRIPTION, configure_store_root, lock_ops as execute_lock_ops
 
 _PROCESS_IDENTITY = secrets.token_urlsafe(24)
 
@@ -82,7 +82,7 @@ configure_store_root(_store_root)
 mcp = MCPServer("lockops")
 
 
-@mcp.tool()
+@mcp.tool(description=LOCK_OPS_DESCRIPTION)
 async def lock_ops(
     key: str = "",
     keys: list[str] | None = None,

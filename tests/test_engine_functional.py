@@ -55,7 +55,8 @@ def test_validate_and_release_failure_modes(tmp_path: Path) -> None:
     assert run(lockops.lock_ops(key="held", release=True, holder_token="wrong"))["error"] == "invalid_holder_token"
     released = run(lockops.lock_ops(key="held", release=True, holder_token=acquired["holder_token"]))
     assert released["released"] is True
-    assert run(lockops.lock_ops(key="held", release=True, holder_token=acquired["holder_token"]))["error"] == "not_locked"
+    repeated = run(lockops.lock_ops(key="held", release=True, holder_token=acquired["holder_token"]))
+    assert repeated == {"success": True, "released": False, "key": "held", "keys": ["held"]}
 
 
 def test_multi_key_timeout_is_atomic_and_reports_every_blocker(tmp_path: Path) -> None:
@@ -156,4 +157,3 @@ def test_sqlite_symlink_is_rejected(tmp_path: Path) -> None:
     lockops.configure_store_root(lambda: tmp_path)
     with pytest.raises(RuntimeError, match="not a regular file"):
         run(lockops.lock_ops(key="safe"))
-

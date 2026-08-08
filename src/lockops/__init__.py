@@ -34,6 +34,12 @@ _TRUSTED_OWNER_MATCH_KEYS = (
     "app_session_id",
     "cwd",
 )
+LOCK_OPS_DESCRIPTION = (
+    "Acquire, renew, validate, reattach, or release one or more exact-key leases. "
+    "Multi-key acquisition is atomic: it waits until every requested key is available, "
+    "then grants all keys under one holder token; timeout, cancellation, or error grants "
+    "none. Batch renew and release apply to the entire lease group."
+)
 
 
 _locks: dict[str, dict[str, Any]] = {}
@@ -232,17 +238,14 @@ def _normalize_keys(key: str, keys: list[str] | None) -> tuple[str, list[str]]:
         normalized_key = (key or "").strip()
         return normalized_key, [normalized_key] if normalized_key else []
 
-    normalized_keys: list[str] = []
-    seen: set[str] = set()
+    normalized_keys: set[str] = set()
     for raw_key in keys:
         normalized_key = str(raw_key or "").strip()
         if not normalized_key:
             continue
-        if normalized_key in seen:
-            continue
-        seen.add(normalized_key)
-        normalized_keys.append(normalized_key)
-    return normalized_keys[0] if len(normalized_keys) == 1 else "", normalized_keys
+        normalized_keys.add(normalized_key)
+    ordered_keys = sorted(normalized_keys)
+    return ordered_keys[0] if len(ordered_keys) == 1 else "", ordered_keys
 
 
 def _clamp_timeout(timeout_seconds: float | int | None) -> float | None:
@@ -291,6 +294,15 @@ def _held_by_other(key: str, token: str) -> dict[str, Any] | None:
     if token and secrets.compare_digest(str(rec.get("holder_token") or ""), token):
         return None
     return rec
+
+
+def _keys_for_tokens(tokens: set[str], owner: dict[str, str] | None = None) -> list[str]:
+    return sorted(
+        lock_key
+        for lock_key, rec in _locks.items()
+        if str(rec.get("holder_token") or "") in tokens
+        and (owner is None or _same_trusted_owner(rec, owner))
+    )
 
 
 def _normalize_owner(owner: dict[str, Any] | None) -> dict[str, str]:
@@ -390,22 +402,30 @@ async def _release_keys(keys: list[str], holder_token: str) -> dict[str, Any]:
         with _locked_store():
             _load_locks_unlocked()
             now = _now()
-            changed = _expire_locks(now, keys)
-            locked = [key for key in keys if key in _locks]
-            if not locked:
+            changed = _expire_locks(now)
+            token_keys = _keys_for_tokens({holder_token})
+            if not token_keys:
+                conflicting = next((key for key in keys if key in _locks), "")
                 _save_locks_if_changed_unlocked(changed)
-                return {"success": False, "error": "not_locked"}
+                if conflicting:
+                    return {"success": False, "error": "invalid_holder_token", "key": conflicting}
+                return {"success": True, "released": False, "key": keys[0], "keys": keys}
 
-            for key in locked:
-                rec = _locks[key]
-                if not secrets.compare_digest(str(rec.get("holder_token") or ""), holder_token):
-                    _save_locks_if_changed_unlocked(changed)
-                    return {"success": False, "error": "invalid_holder_token", "key": key}
+            token_key_set = set(token_keys)
+            invalid = next((key for key in keys if key not in token_key_set), "")
+            if invalid:
+                _save_locks_if_changed_unlocked(changed)
+                return {
+                    "success": False,
+                    "error": "invalid_holder_token" if invalid in _locks else "not_locked",
+                    "key": invalid,
+                    "keys": keys,
+                }
 
-            for key in locked:
+            for key in token_keys:
                 _locks.pop(key, None)
             _save_locks_unlocked()
-            return {"success": True, "released": True, "key": keys[0], "keys": keys}
+            return {"success": True, "released": True, "key": token_keys[0], "keys": token_keys}
 
     return await asyncio.to_thread(_do)
 
@@ -498,7 +518,7 @@ async def _reattach_keys(keys: list[str], owner: dict[str, str]) -> dict[str, An
         with _locked_store():
             _load_locks_unlocked()
             now = _now()
-            changed = _expire_locks(now, keys)
+            changed = _expire_locks(now)
             tokens: dict[str, str] = {}
             for lock_key in keys:
                 rec = _locks.get(lock_key)
@@ -518,14 +538,20 @@ async def _reattach_keys(keys: list[str], owner: dict[str, str]) -> dict[str, An
                         "holder": blocked["holder"],
                     }
                 tokens[lock_key] = str(rec.get("holder_token") or "")
+            requested_tokens = set(tokens.values())
+            group_keys = _keys_for_tokens(requested_tokens, owner)
+            tokens = {
+                lock_key: str(_locks[lock_key].get("holder_token") or "")
+                for lock_key in group_keys
+            }
             unique_tokens = {token for token in tokens.values() if token}
             if len(unique_tokens) != 1:
                 result = {
                     "success": True,
-                    "key": keys[0],
-                    "keys": keys,
+                    "key": group_keys[0],
+                    "keys": group_keys,
                     "holder_tokens_by_key": tokens,
-                    "expires_in_seconds": min(_remaining_seconds(_locks[item], now) for item in keys),
+                    "expires_in_seconds": min(_remaining_seconds(_locks[item], now) for item in group_keys),
                     "waited": False,
                     "waited_seconds": 0.0,
                     "waited_keys": [],
@@ -533,7 +559,12 @@ async def _reattach_keys(keys: list[str], owner: dict[str, str]) -> dict[str, An
                 }
                 _save_locks_if_changed_unlocked(changed)
                 return result
-            result = _success_payload(key=keys[0], keys=keys, token=next(iter(unique_tokens)), now=now)
+            result = _success_payload(
+                key=group_keys[0],
+                keys=group_keys,
+                token=next(iter(unique_tokens)),
+                now=now,
+            )
             _save_locks_if_changed_unlocked(changed)
             return result
 
@@ -550,7 +581,7 @@ async def _renew_keys(
         with _locked_store():
             _load_locks_unlocked()
             now = _now()
-            changed = _expire_locks(now, keys)
+            changed = _expire_locks(now)
             for lock_key in keys:
                 rec = _locks.get(lock_key)
                 if not rec:
@@ -572,22 +603,28 @@ async def _renew_keys(
                         "expires_in_seconds": blocked["expires_in_seconds"],
                         "holder": blocked["holder"],
                     }
+            requested_tokens = {str(_locks[item].get("holder_token") or "") for item in keys}
+            group_keys = _keys_for_tokens(requested_tokens)
             expires_at = now + lease_seconds
-            tokens = {str(_locks[item].get("holder_token") or "") for item in keys}
+            tokens = {str(_locks[item].get("holder_token") or "") for item in group_keys}
             renewed_at_epoch = time.time()
-            for lock_key in keys:
+            for lock_key in group_keys:
                 _locks[lock_key]["expires_at"] = expires_at
                 _locks[lock_key]["renewed_at"] = now
                 _locks[lock_key]["renewed_at_epoch"] = renewed_at_epoch
             if len(tokens) == 1:
-                result = _success_payload(key=keys[0], keys=keys, token=next(iter(tokens)), now=now)
+                result = _success_payload(
+                    key=group_keys[0], keys=group_keys, token=next(iter(tokens)), now=now
+                )
                 _save_locks_unlocked()
                 return result
             result = {
                 "success": True,
-                "key": keys[0],
-                "keys": keys,
-                "holder_tokens_by_key": {item: str(_locks[item].get("holder_token") or "") for item in keys},
+                "key": group_keys[0],
+                "keys": group_keys,
+                "holder_tokens_by_key": {
+                    item: str(_locks[item].get("holder_token") or "") for item in group_keys
+                },
                 "expires_in_seconds": int(lease_seconds),
                 "waited": False,
                 "waited_seconds": 0.0,
@@ -669,8 +706,18 @@ async def _acquire_keys(
             _save_locks_if_changed_unlocked(changed)
             return None
 
+    async def _attempt() -> dict[str, Any] | None:
+        task = asyncio.create_task(asyncio.to_thread(_do))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            result = await task
+            if result and result.get("success") and result.get("holder_token"):
+                await _release_keys(result["keys"], result["holder_token"])
+            raise
+
     while True:
-        result = await asyncio.to_thread(_do)
+        result = await _attempt()
         if result is not None:
             return result
         await asyncio.sleep(min(_MULTI_LOCK_POLL_SECONDS, max(0, deadline - _now())))
@@ -786,3 +833,6 @@ async def lock_ops(
             return result
 
     return await asyncio.to_thread(_do)
+
+
+lock_ops.__doc__ = LOCK_OPS_DESCRIPTION
