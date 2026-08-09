@@ -85,9 +85,8 @@ def _connect() -> sqlite3.Connection:
     path = _lock_store_path()
     _assert_regular_or_missing(path)
     connection = sqlite3.connect(path, timeout=60, isolation_level=None)
-    connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute("PRAGMA synchronous=FULL")
     connection.execute("PRAGMA busy_timeout=60000")
+    connection.execute("PRAGMA synchronous=FULL")
     connection.execute(
         """CREATE TABLE IF NOT EXISTS locks (
             key TEXT PRIMARY KEY,

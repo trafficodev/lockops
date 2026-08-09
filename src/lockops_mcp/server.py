@@ -5,7 +5,10 @@ import secrets
 from pathlib import Path
 from typing import Any
 
-from mcp.server import MCPServer
+try:
+    from mcp.server import MCPServer
+except ImportError:
+    from mcp.server.fastmcp import FastMCP as MCPServer
 from pydantic import BaseModel, ConfigDict, Field
 
 from lockops import LOCK_OPS_DESCRIPTION, configure_store_root, lock_ops as execute_lock_ops
